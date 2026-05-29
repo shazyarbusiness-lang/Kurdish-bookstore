@@ -86,6 +86,15 @@ export interface DeleteResult {
   success: boolean;
 }
 
+export interface LoginInput {
+  username: string;
+  password: string;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+}
+
 export type ListBooksParams = {
 category?: ListBooksCategory;
 search?: string;

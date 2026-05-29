@@ -12,9 +12,6 @@ export function Navbar() {
           </Link>
         </div>
         <nav className="flex items-center gap-4">
-          <Link href="/admin" className="text-sm font-medium text-muted-foreground hover:text-primary transition-colors">
-            پانێلی بەڕێوەبردن
-          </Link>
         </nav>
       </div>
     </header>

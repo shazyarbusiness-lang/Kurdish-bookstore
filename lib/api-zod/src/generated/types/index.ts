@@ -8,6 +8,7 @@
 
 export * from './adminBookList';
 export * from './adminListBooksParams';
+export * from './authStatus';
 export * from './book';
 export * from './bookInput';
 export * from './bookInputType';
@@ -19,3 +20,4 @@ export * from './deleteResult';
 export * from './healthStatus';
 export * from './listBooksCategory';
 export * from './listBooksParams';
+export * from './loginInput';

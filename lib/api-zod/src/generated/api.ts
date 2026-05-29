@@ -9,7 +9,6 @@ import * as zod from 'zod';
 
 
 /**
- * Returns server health status
  * @summary Health check
  */
 export const HealthCheckResponse = zod.object({
@@ -64,6 +63,35 @@ export const GetBookStatsResponse = zod.object({
   "total": zod.number(),
   "physical": zod.number(),
   "pdf": zod.number()
+})
+
+
+/**
+ * @summary Admin login
+ */
+export const AdminLoginBody = zod.object({
+  "username": zod.string(),
+  "password": zod.string()
+})
+
+export const AdminLoginResponse = zod.object({
+  "authenticated": zod.boolean()
+})
+
+
+/**
+ * @summary Admin logout
+ */
+export const AdminLogoutResponse = zod.object({
+  "authenticated": zod.boolean()
+})
+
+
+/**
+ * @summary Get current admin auth status
+ */
+export const AdminMeResponse = zod.object({
+  "authenticated": zod.boolean()
 })
 
 

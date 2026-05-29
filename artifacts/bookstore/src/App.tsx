@@ -7,15 +7,32 @@ import NotFound from "@/pages/not-found";
 import Home from "@/pages/home";
 import BookDetail from "@/pages/book-detail";
 import Admin from "@/pages/admin";
+import AdminLogin from "@/pages/admin-login";
+import { AdminGuard } from "@/components/admin/AdminGuard";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: (failureCount, error: unknown) => {
+        const status = (error as { status?: number })?.status;
+        if (status === 401) return false;
+        return failureCount < 2;
+      },
+    },
+  },
+});
 
 function Router() {
   return (
     <Switch>
       <Route path="/" component={Home} />
       <Route path="/book/:id" component={BookDetail} />
-      <Route path="/admin" component={Admin} />
+      <Route path="/admin/login" component={AdminLogin} />
+      <Route path="/admin">
+        <AdminGuard>
+          <Admin />
+        </AdminGuard>
+      </Route>
       <Route component={NotFound} />
     </Switch>
   );
