@@ -1,6 +1,18 @@
 # کتێبخانەی کوردی — Kurdish Book Store
 
-A full-stack Kurdish-language (Sorani) RTL book store. Readers can browse the catalog, purchase physical books via WhatsApp, and read free PDF books. A protected admin panel lets you manage the entire catalog.
+A full-stack Kurdish-language (Sorani) RTL book store. Readers browse the catalog, buy physical books via WhatsApp, and read free PDFs. A hidden, login-protected admin panel manages the entire catalog.
+
+---
+
+## Table of Contents
+
+1. [Tech Stack Overview](#1-tech-stack-overview)
+2. [Configuration & Secrets](#2-configuration--secrets)
+3. [Database Persistence](#3-database-persistence)
+4. [Push to GitHub](#4-push-to-github)
+5. [Deploy on DigitalOcean App Platform](#5-deploy-on-digitalocean-app-platform)
+6. [Deploy on a DigitalOcean Droplet (VPS) with PM2 + Nginx](#6-deploy-on-a-digitalocean-droplet-vps-with-pm2--nginx)
+7. [Custom Domain & SSL](#7-custom-domain--ssl)
 
 ---
 
@@ -8,185 +20,384 @@ A full-stack Kurdish-language (Sorani) RTL book store. Readers can browse the ca
 
 ```
 Browser
-  └─▶ React (Vite) — Frontend UI
-        └─▶ /api/* — All API calls via shared reverse proxy
-              └─▶ Express 5 (Node.js) — REST API server
-                    └─▶ PostgreSQL — Persistent database (Drizzle ORM)
+  └─▶ React 18 + Vite  (static frontend — served by Nginx or App Platform CDN)
+        └─▶ /api/*  (reverse-proxied to Node.js)
+              └─▶ Express 5 on Node.js 24  (REST API + session auth)
+                    └─▶ PostgreSQL  (Drizzle ORM — never drops data)
 ```
 
-| Layer | Technology | Purpose |
-|---|---|---|
-| Frontend | React 18 + Vite + Tailwind CSS | RTL Kurdish UI, Wouter routing, Framer Motion |
-| API | Express 5 (Node.js 24) | REST endpoints, session auth, validation |
-| Database | PostgreSQL + Drizzle ORM | Book catalog, safe schema migrations |
-| API contract | OpenAPI 3.1 + Orval codegen | Type-safe hooks and Zod schemas shared across layers |
-| Auth | express-session + env var credentials | Admin panel login/logout, HTTP-only session cookie |
+| Layer | Technology |
+|---|---|
+| Frontend | React 18, Vite, Tailwind CSS, Wouter, Framer Motion |
+| API | Express 5, Node.js 24, express-session |
+| Database | PostgreSQL via Drizzle ORM |
+| Validation | Zod (server) + generated OpenAPI hooks (client) |
+| Auth | Server-side session cookie, credentials stored in env vars |
 
-**How they connect:**
-
-- Both the frontend and API server run as separate processes but are served under the **same domain** through Replit's built-in reverse proxy. The frontend lives at `/` and the API at `/api`. This means cookies and relative URLs work seamlessly with zero CORS configuration.
-- The API server connects to PostgreSQL exclusively via the `DATABASE_URL` environment variable — never a hard-coded host or password.
-- Drizzle ORM uses `drizzle-kit push` to apply schema changes safely. It creates tables with `IF NOT EXISTS` and **never drops or truncates existing data**.
+**How the two services connect in production:**
+- The API server runs as a Node.js process on port `8080`.
+- Nginx (or App Platform's routing) proxies every request starting with `/api/` to that process.
+- Everything else is served as static files from the Vite build output (`artifacts/bookstore/dist/`).
 
 ---
 
 ## 2. Configuration & Secrets
 
-All sensitive values are stored as Replit Secrets (encrypted environment variables). The app will refuse to run correctly if any of these are missing.
+Every sensitive value is read from **environment variables**. Never hard-code them.
 
-### How to set them in Replit
-
-1. In the Replit workspace, click the **Secrets** tab (padlock icon) in the left sidebar.
-2. Click **+ New Secret** for each variable below.
-3. Enter the exact key name and value, then click **Add Secret**.
-
-### Required Variables
-
-| Variable | Description | Where to get it |
+| Variable | Required | Description |
 |---|---|---|
-| `DATABASE_URL` | Full PostgreSQL connection string | Auto-provisioned by Replit — already set. Do **not** change this manually. |
-| `SESSION_SECRET` | Long random string used to sign session cookies | Already set by Replit. If missing, generate one with: `openssl rand -hex 32` |
-| `ADMIN_USERNAME` | Username for the admin panel login | You choose — default is `admin` |
-| `ADMIN_PASSWORD` | Password for the admin panel login | You choose — default is `kurdistan2024!` |
-
-> **Security note:** Change `ADMIN_USERNAME` and `ADMIN_PASSWORD` to strong, unique values before going live. These are the only credentials protecting the admin dashboard.
-
-### Optional Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `NODE_ENV` | `development` | Set to `production` automatically during deployment |
-| `LOG_LEVEL` | `info` | Pino log level (`debug`, `info`, `warn`, `error`) |
+| `DATABASE_URL` | ✅ | Full PostgreSQL connection string (`postgres://user:pass@host:5432/db`) |
+| `SESSION_SECRET` | ✅ | Long random string to sign session cookies. Generate: `openssl rand -hex 32` |
+| `ADMIN_USERNAME` | ✅ | Username for the `/admin` login screen |
+| `ADMIN_PASSWORD` | ✅ | Password for the `/admin` login screen |
+| `NODE_ENV` | ✅ | Must be `production` on the server (enables secure cookies, disables dev logs) |
+| `PORT` | optional | API server port — defaults to `8080` |
 
 ---
 
 ## 3. Database Persistence
 
-### How the schema is managed
+### Your database options
 
-The database schema lives in `lib/db/src/schema/books.ts`. Drizzle ORM manages all table definitions.
+**Option A — Keep the Replit PostgreSQL database (easiest)**
 
-**Tables created:**
+Your current `DATABASE_URL` secret already points to the PostgreSQL database provisioned by Replit. This is a real Postgres server — you can copy the connection string from the Replit Secrets tab and paste it directly into DigitalOcean's environment variable panel. No migration needed.
 
-- `books` — stores all book records (id, title, author, description, type, cover_image, pdf_url, created_at, updated_at)
+> To find it: Replit workspace → Secrets tab → copy the value of `DATABASE_URL`.
 
-### Why your data is never lost
+**Option B — DigitalOcean Managed PostgreSQL (recommended for production)**
 
-Drizzle uses `drizzle-kit push` which **only adds** new columns or tables. It never:
-- Drops existing tables
-- Truncates data
-- Removes columns that still have data
+1. In the DigitalOcean dashboard → **Databases** → **Create Database** → choose **PostgreSQL**.
+2. Select the same datacenter region as your Droplet or App.
+3. After creation, copy the **Connection String** (URI format).
+4. Use that URI as your `DATABASE_URL` in DigitalOcean's environment variable panel.
+5. Run the schema migration once (see below).
 
-This means you can safely:
-- Restart the server
-- Redeploy to production
-- Attach a custom domain
-- Scale up/down instances
+### Applying the schema to a new database
 
-...and **all your book data will remain intact** every single time.
+Run this **once** after pointing to a new database. It creates all tables safely:
 
-### If you ever need to apply schema changes manually
+```bash
+DATABASE_URL="your-new-connection-string" pnpm --filter @workspace/db run push
+```
+
+Drizzle uses `CREATE TABLE IF NOT EXISTS` — it will **never drop or truncate** existing tables or data. You can run this command as many times as you like with zero risk.
+
+---
+
+## 4. Push to GitHub
+
+### Step 1 — Create a new GitHub repository
+
+1. Go to [github.com/new](https://github.com/new).
+2. Name it (e.g., `kurdish-bookstore`), set it to **Private**, and click **Create repository**.
+3. Do **not** initialize with a README — keep it empty.
+
+### Step 2 — Open the Replit Shell tab and run
+
+```bash
+# Initialize git (if not already done)
+git init
+git add .
+git commit -m "initial commit: Kurdish Book Store"
+
+# Add your GitHub repo as the remote
+git remote add origin https://github.com/YOUR_USERNAME/kurdish-bookstore.git
+
+# Push
+git branch -M main
+git push -u origin main
+```
+
+> If prompted for credentials, use your GitHub username and a **Personal Access Token** (PAT) as the password. Create one at: GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (select `repo` scope).
+
+### Step 3 — Verify on GitHub
+
+Open your repository URL — all project files should now be visible.
+
+---
+
+## 5. Deploy on DigitalOcean App Platform
+
+App Platform is the easiest path — DigitalOcean builds and runs everything automatically.
+
+### Step 1 — Create a new App
+
+1. DigitalOcean dashboard → **App Platform** → **Create App**.
+2. Choose **GitHub** as the source → select your `kurdish-bookstore` repository → select the `main` branch.
+3. Click **Next**.
+
+### Step 2 — Configure the two components
+
+App Platform will auto-detect components. You need **two**:
+
+#### Component 1 — API (Web Service)
+
+| Setting | Value |
+|---|---|
+| Name | `api` |
+| Source directory | `artifacts/api-server` |
+| Build command | `cd ../.. && pnpm install --frozen-lockfile && pnpm run typecheck:libs && pnpm --filter @workspace/api-server run build` |
+| Run command | `node --enable-source-maps ./dist/index.mjs` |
+| HTTP port | `8080` |
+| HTTP routes | `/api` |
+
+#### Component 2 — Frontend (Static Site)
+
+| Setting | Value |
+|---|---|
+| Name | `frontend` |
+| Source directory | `artifacts/bookstore` |
+| Build command | `cd ../.. && pnpm install --frozen-lockfile && pnpm run typecheck:libs && pnpm --filter @workspace/bookstore run build` |
+| Output directory | `dist` |
+| HTTP routes | `/` |
+
+### Step 3 — Add environment variables
+
+In the **api** component's settings, add all required env vars:
+
+```
+DATABASE_URL    = <your postgres connection string>
+SESSION_SECRET  = <run: openssl rand -hex 32>
+ADMIN_USERNAME  = <your chosen username>
+ADMIN_PASSWORD  = <your chosen strong password>
+NODE_ENV        = production
+```
+
+### Step 4 — Deploy
+
+Click **Create Resources**. DigitalOcean will:
+- Clone your repo
+- Run the build commands
+- Start the API service
+- Publish the frontend to a CDN
+- Issue a free HTTPS certificate
+
+The live URL appears in the App dashboard (e.g., `https://kurdish-bookstore-abc12.ondigitalocean.app`).
+
+### Step 5 — Run the DB migration once
+
+After the first deploy, open the **Console** tab for the `api` component and run:
 
 ```bash
 pnpm --filter @workspace/db run push
 ```
 
-Run this from the Replit Shell tab after modifying `lib/db/src/schema/books.ts`.
+---
+
+## 6. Deploy on a DigitalOcean Droplet (VPS) with PM2 + Nginx
+
+This method gives you full control and is more cost-effective at scale.
+
+### Step 1 — Create a Droplet
+
+1. DigitalOcean dashboard → **Droplets** → **Create Droplet**.
+2. **Image:** Ubuntu 24.04 LTS
+3. **Size:** Basic — `$6/mo` (1 vCPU, 1 GB RAM) is sufficient to start.
+4. **Authentication:** SSH key (upload your public key) — safer than a password.
+5. Click **Create Droplet** and note the IP address.
+
+### Step 2 — SSH into the Droplet
+
+```bash
+ssh root@YOUR_DROPLET_IP
+```
+
+### Step 3 — Install dependencies
+
+```bash
+# Update system packages
+apt update && apt upgrade -y
+
+# Install Node.js 22 (LTS)
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+apt install -y nodejs
+
+# Install pnpm
+npm install -g pnpm
+
+# Install PM2 (process manager)
+npm install -g pm2
+
+# Install Nginx
+apt install -y nginx
+
+# Install Git
+apt install -y git
+```
+
+### Step 4 — Clone your repository
+
+```bash
+mkdir -p /var/www
+cd /var/www
+git clone https://github.com/YOUR_USERNAME/kurdish-bookstore.git
+cd kurdish-bookstore
+```
+
+### Step 5 — Set environment variables
+
+Create a `.env` file that PM2 will load (this file stays on the server only — never commit it):
+
+```bash
+cat > /var/www/kurdish-bookstore/.env << 'EOF'
+NODE_ENV=production
+PORT=8080
+DATABASE_URL=postgres://user:password@host:5432/dbname
+SESSION_SECRET=replace-with-output-of-openssl-rand-hex-32
+ADMIN_USERNAME=your_admin_username
+ADMIN_PASSWORD=your_strong_password
+EOF
+
+chmod 600 /var/www/kurdish-bookstore/.env
+```
+
+### Step 6 — Install dependencies and build
+
+```bash
+cd /var/www/kurdish-bookstore
+
+# Install all workspace dependencies
+pnpm install --frozen-lockfile
+
+# Build shared libs first, then all packages
+pnpm run typecheck:libs
+pnpm --filter @workspace/api-server run build
+pnpm --filter @workspace/bookstore run build
+```
+
+### Step 7 — Apply the database schema
+
+```bash
+# Run once — creates tables if they don't exist
+pnpm --filter @workspace/db run push
+```
+
+### Step 8 — Start the API server with PM2
+
+The `ecosystem.config.js` file is already included in the project root:
+
+```bash
+cd /var/www/kurdish-bookstore
+
+# Load the .env file into the environment, then start PM2
+export $(cat .env | xargs)
+pm2 start ecosystem.config.js
+
+# Save PM2 process list so it survives reboots
+pm2 save
+
+# Enable PM2 to start on system boot
+pm2 startup
+# Run the command that pm2 startup prints out
+```
+
+Verify the API is running:
+
+```bash
+pm2 status
+curl http://localhost:8080/api/healthz
+# Should return: {"status":"ok"}
+```
+
+### Step 9 — Configure Nginx
+
+Copy the included `nginx.conf` to Nginx's sites directory:
+
+```bash
+# Copy the config (replace your-domain.com with your actual domain)
+cp /var/www/kurdish-bookstore/nginx.conf /etc/nginx/sites-available/kurdish-bookstore
+
+# Edit the file and replace 'your-domain.com' with your real domain
+nano /etc/nginx/sites-available/kurdish-bookstore
+
+# Enable the site
+ln -s /etc/nginx/sites-available/kurdish-bookstore /etc/nginx/sites-enabled/
+
+# Remove the default Nginx page
+rm -f /etc/nginx/sites-enabled/default
+
+# Test the config
+nginx -t
+
+# Reload Nginx
+systemctl reload nginx
+```
+
+Your site is now live at `http://YOUR_DROPLET_IP`.
+
+### Step 10 — Set up free SSL with Certbot
+
+```bash
+apt install -y certbot python3-certbot-nginx
+
+certbot --nginx -d your-domain.com -d www.your-domain.com
+```
+
+Certbot automatically:
+- Obtains a free Let's Encrypt certificate
+- Edits `nginx.conf` to enable HTTPS
+- Sets up auto-renewal
+
+Test renewal works:
+
+```bash
+certbot renew --dry-run
+```
 
 ---
 
-## 4. Deployment Steps
+## 7. Custom Domain & SSL
 
-Replit handles the full build, hosting, and HTTPS certificate automatically.
+### Point your domain to DigitalOcean
 
-### Step 1 — Verify your secrets are set
+Log in to your domain registrar (GoDaddy, Namecheap, Cloudflare, etc.) and create these DNS records:
 
-Before deploying, confirm all four secrets are present in the **Secrets** tab:
-- `DATABASE_URL` ✓
-- `SESSION_SECRET` ✓
-- `ADMIN_USERNAME` ✓
-- `ADMIN_PASSWORD` ✓
+| Type | Name | Value | TTL |
+|---|---|---|---|
+| `A` | `@` | `YOUR_DROPLET_IP` | 3600 |
+| `A` | `www` | `YOUR_DROPLET_IP` | 3600 |
 
-### Step 2 — Open the Deploy panel
+If using **App Platform** instead of a Droplet, follow these steps:
 
-1. Click the **Deploy** button at the top of the Replit workspace.
-2. You will see two deployment options:
+1. App Platform dashboard → your app → **Settings** → **Domains** → **Add Domain**.
+2. App Platform shows you a `CNAME` value to create at your registrar.
+3. Create the CNAME record, wait for DNS to propagate (5 min – 48 hours).
+4. App Platform provisions the HTTPS certificate automatically.
 
-| Option | Best for |
-|---|---|
-| **Autoscale** | Sites with variable traffic — scales to zero when idle, costs less |
-| **Reserved VM** | Always-on sites — stays live 24/7, predictable performance |
+### Check DNS propagation
 
-For a book store that needs to always be available, **Reserved VM** is recommended.
-
-### Step 3 — Configure the deployment
-
-- **Machine size:** The `0.5 vCPU / 512 MB` tier is sufficient to start.
-- **Run command:** Replit fills this in automatically from the project configuration. Do not change it.
-- Leave all other settings at their defaults.
-
-### Step 4 — Click Deploy
-
-Replit will:
-1. Build the React frontend (`pnpm run build`)
-2. Bundle the Express API server
-3. Start both services behind the proxy
-4. Issue a free HTTPS certificate
-5. Give you a live URL like `https://your-project-name.replit.app`
-
-The first deployment takes 2–4 minutes. Subsequent deployments are faster.
-
-### Step 5 — Verify the deployment
-
-Open the `.replit.app` URL and confirm:
-- [ ] The home page loads with the book catalog
-- [ ] Visiting `/admin` shows the login screen
-- [ ] Logging in with your credentials works
-- [ ] Books can be added, edited, and deleted
+Use [dnschecker.org](https://dnschecker.org) — enter your domain and wait until all locations show your IP.
 
 ---
 
-## 5. Custom Domain Setup
+## Updating the Site After Code Changes
 
-You can attach any domain you own to your Replit deployment.
+### On a Droplet
 
-### Step 1 — Add the domain in Replit
+```bash
+cd /var/www/kurdish-bookstore
 
-1. Go to the **Deploy** panel → **Custom domains** tab.
-2. Click **Add domain** and type your domain (e.g., `kurdishbooks.com` or `www.kurdishbooks.com`).
-3. Replit will show you the **DNS records** you need to create at your domain provider.
+# Pull latest code
+git pull origin main
 
-### Step 2 — Create DNS records at your domain provider
+# Rebuild
+pnpm install --frozen-lockfile
+pnpm run typecheck:libs
+pnpm --filter @workspace/api-server run build
+pnpm --filter @workspace/bookstore run build
 
-Log in to your domain registrar (GoDaddy, Namecheap, Cloudflare, etc.) and add the following records:
+# Apply any DB schema changes
+pnpm --filter @workspace/db run push
 
-#### For a root domain (e.g., `kurdishbooks.com`)
+# Reload the API server (zero-downtime)
+pm2 reload kurdish-bookstore-api
+```
 
-| Type | Name | Value | TTL |
-|---|---|---|---|
-| `A` | `@` | *(IP address shown by Replit)* | 3600 |
+### On App Platform
 
-#### For a www subdomain (e.g., `www.kurdishbooks.com`)
-
-| Type | Name | Value | TTL |
-|---|---|---|---|
-| `CNAME` | `www` | `your-project.replit.app` | 3600 |
-
-> **Tip:** Use the exact IP address and target hostname that Replit displays — they may differ from the examples above.
-
-### Step 3 — Wait for DNS propagation
-
-DNS changes take **5 minutes to 48 hours** to propagate globally. You can check progress at [https://dnschecker.org](https://dnschecker.org).
-
-### Step 4 — Confirm HTTPS is active
-
-Once DNS resolves, Replit automatically provisions a **free TLS/SSL certificate** (via Let's Encrypt). Your site will be accessible at `https://yourdomain.com` with the padlock icon in the browser.
-
-### Step 5 — Verify admin panel works on custom domain
-
-Visit `https://yourdomain.com/admin` — you should see the Kurdish login screen. Log in and confirm the admin panel loads correctly.
-
-> **Session cookies on custom domains:** The app sets `secure: true` on session cookies when `NODE_ENV=production`, which Replit sets automatically. This means sessions are always encrypted over HTTPS on your custom domain.
+Push to the `main` branch on GitHub — App Platform redeploys automatically.
 
 ---
 
@@ -197,31 +408,35 @@ Visit `https://yourdomain.com/admin` — you should see the Kurdish login screen
 | Item | Value |
 |---|---|
 | URL | `/admin` (hidden from public navigation) |
-| Default username | `admin` |
-| Default password | `kurdistan2024!` |
+| Default username | Set via `ADMIN_USERNAME` env var |
+| Default password | Set via `ADMIN_PASSWORD` env var |
 | Session duration | 8 hours |
 
-### Key Commands (run in Replit Shell)
+### Key Build Commands
 
 ```bash
-# Apply DB schema changes (dev only)
-pnpm --filter @workspace/db run push
-
-# Regenerate API hooks after OpenAPI changes
-pnpm --filter @workspace/api-spec run codegen
-
-# Full typecheck across all packages
-pnpm run typecheck
+pnpm install --frozen-lockfile          # Install all dependencies
+pnpm run typecheck:libs                 # Build shared TypeScript libs
+pnpm --filter @workspace/api-server run build   # Build API server → artifacts/api-server/dist/
+pnpm --filter @workspace/bookstore run build    # Build frontend  → artifacts/bookstore/dist/
+pnpm --filter @workspace/db run push            # Apply DB schema (safe, never drops data)
 ```
 
-### File Structure
+### Files Included for Deployment
+
+| File | Purpose |
+|---|---|
+| `ecosystem.config.js` | PM2 process config for the API server |
+| `nginx.conf` | Nginx reverse proxy + static file server config |
+
+### Project Structure
 
 ```
 artifacts/
-  api-server/          — Express API server
-    src/routes/        — Book CRUD + auth routes
-    src/middleware/    — Admin session guard
-  bookstore/           — React frontend
+  api-server/          — Express API (builds to dist/index.mjs)
+    src/routes/        — Book CRUD + admin auth routes
+    src/middleware/    — Session guard for admin routes
+  bookstore/           — React frontend (builds to dist/)
     src/pages/         — Home, BookDetail, Admin, AdminLogin
     src/components/    — BookCard, BookForm, AdminGuard, Navbar
 lib/
@@ -229,4 +444,6 @@ lib/
   api-client-react/    — Generated TanStack Query hooks
   api-zod/             — Generated Zod validation schemas
   db/                  — Drizzle ORM schema + DB client
+ecosystem.config.js    — PM2 config (Droplet deployment)
+nginx.conf             — Nginx config (Droplet deployment)
 ```
